@@ -1,0 +1,101 @@
+# References:
+# https://grafana.com/docs/grafana/latest/setup-grafana/installation/docker/
+# Will move to bind mounts for configuration and data in production use.
+
+services:
+# --------------------------------------------------------------------------
+# Alloy – OTLP receiver + Prometheus remote_write
+# --------------------------------------------------------------------------
+  grafana-alloy:
+    image: grafana/alloy:latest
+    container_name: grafana-alloy
+    restart: unless-stopped
+    depends_on:
+      - thanos-receive
+    volumes:
+      - ./config.alloy:/etc/alloy/config.alloy
+      - alloy-data:/var/lib/alloy/data
+    command: >
+      run
+      --server.http.listen-addr=0.0.0.0:12345
+      --storage.path=/var/lib/alloy/data
+      /etc/alloy/config.alloy
+    ports:
+      - "12345:12345"  # Alloy UI/API
+      - "4318:4318"    # OTLP HTTP
+      - "4317:4317"    # OTLP gRPC
+
+  # --------------------------------------------------------------------------
+  # Init container to fix Thanos Receive permissions
+  # --------------------------------------------------------------------------
+  thanos-receive-init:
+    image: busybox
+    container_name: thanos-receive-init
+    command: ["sh", "-c", "chown -R 1001:1001 /var/thanos/receive"]
+    user: "0:0"  # Only the init container runs as root
+    volumes:
+      - thanos-receive:/var/thanos/receive
+
+  # --------------------------------------------------------------------------
+  # Thanos Receive – optional OTLP/Prometheus ingestion for Alloy
+  # --------------------------------------------------------------------------
+  thanos-receive:
+    image: quay.io/thanos/thanos:v0.36.1
+    container_name: thanos-receive
+    restart: unless-stopped
+    depends_on:
+      thanos-receive-init:
+        condition: service_completed_successfully
+    user: "1001:1001"  # Run as non-root user
+    command:
+      - receive
+      - --label=receive_replica="0"
+      - --label=receive_cluster="local-cluster"
+      - --grpc-address=0.0.0.0:10901
+      - --http-address=0.0.0.0:10902
+      - --remote-write.address=0.0.0.0:19291
+      - --tsdb.path=/var/thanos/receive
+    volumes:
+      - thanos-receive:/var/thanos/receive
+    ports:
+      - "19291:19291"
+      - "10902:10902"
+
+  # --------------------------------------------------------------------------
+  # Thanos Query – federated query layer for Grafana
+  # --------------------------------------------------------------------------
+  thanos-query:
+    image: quay.io/thanos/thanos:v0.36.1
+    container_name: thanos-query
+    restart: unless-stopped
+    depends_on:
+      - thanos-receive
+    command:
+      - query
+      - --store=thanos-receive:10901
+      - --http-address=0.0.0.0:10903
+    ports:
+      - "10903:10903"
+
+  # --------------------------------------------------------------------------
+  # Grafana
+  # --------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    depends_on:
+      - thanos-query
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana-storage:/var/lib/grafana3
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_PLUGINS_PREINSTALL=grafana-clock-panel
+
+volumes:
+  grafana-storage: {}
+  alloy-data: {}
+  thanos-receive: {}

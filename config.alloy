@@ -1,0 +1,22 @@
+otelcol.receiver.otlp "receiver" {
+  http { endpoint = "0.0.0.0:4318" }
+  grpc { endpoint = "0.0.0.0:4317" }
+  output {
+    metrics = [otelcol.processor.batch.batch.input]
+  }
+}
+
+otelcol.processor.batch "batch" {
+  output {
+    metrics = [otelcol.exporter.prometheus.thanos.input]
+  }
+}
+
+otelcol.exporter.prometheus "thanos" {
+  forward_to = [prometheus.remote_write.prw.receiver]
+}
+
+prometheus.remote_write "prw" {
+  endpoint { url = "http://thanos-receive:19291/api/v1/write" }
+}
+
